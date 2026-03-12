@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>簡易音叉聲產生器</title>
+  <style>
+    :root{--bg:#0f1724;--card:#111827;--muted:#9ca3af;--accent:#60a5fa}
+    body{font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial; background:linear-gradient(180deg,#071028 0%, #0b1220 100%); color:#e6eef8; margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:28px}
+    .card{width:820px; max-width:96%; background:rgba(255,255,255,0.02); border-radius:12px; padding:18px; box-shadow:0 8px 30px rgba(2,6,23,0.6)}
+    h1{font-size:20px;margin:0 0 8px}
+    .row{display:flex; gap:12px; align-items:center}
+    .controls{display:grid; grid-template-columns:repeat(2,1fr); gap:10px; margin-top:12px}
+    label{font-size:13px; color:var(--muted)}
+    input[type=range]{width:100%}
+    input[type=number]{width:100%; padding:8px; border-radius:6px; border:1px solid rgba(255,255,255,0.06); background:transparent; color:inherit}
+    select, button{padding:8px 10px; border-radius:8px; border:0; background:rgba(255,255,255,0.03); color:inherit}
+    button.primary{background:linear-gradient(90deg,#3b82f6,#06b6d4); color:#04203a}
+    canvas{width:100%; height:140px; background:#021024; border-radius:8px; margin-top:12px}
+    footer{margin-top:12px; font-size:13px; color:var(--muted)}
+    .small{font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>簡易音叉聲產生器（Web Audio）</h1>
+    <div class="row small">
+      <div>產生類似音叉的純音（sine 波），可指定頻率與包絡（ADSR）</div>
+    </div>
+
+    <div class="controls">
+      <div>
+        <label>頻率 (Hz)</label>
+        <div style="display:flex; gap:8px; align-items:center">
+          <input id="freqRange" type="range" min="20" max="5000" value="440">
+          <input id="freqNum" type="number" min="20" max="5000" value="440">
+        </div>
+      </div>
+
+      <div>
+        <label>波形</label>
+        <select id="waveform">
+          <option value="sine">Sine（音叉最合適）</option>
+          <option value="triangle">Triangle</option>
+          <option value="sawtooth">Sawtooth</option>
+          <option value="square">Square</option>
+        </select>
+      </div>
+
+      <div>
+        <label>音量（0-1）</label>
+        <input id="gain" type="range" min="0" max="1" step="0.01" value="0.6">
+      </div>
+
+      <div>
+        <label>播放方式</label>
+        <select id="mode">
+          <option value="sustain">持續（點擊 Start / Stop）</option>
+          <option value="staccato">短促（按 Play 播放指定秒數）</option>
+        </select>
+      </div>
+
+      <div>
+        <label>短促持續時間（秒）</label>
+        <input id="duration" type="number" min="0.05" step="0.05" value="2">
+      </div>
+
+      <div>
+        <label>ADSR（Attack / Decay / Sustain / Release，秒）</label>
+        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px">
+          <input id="att" type="number" step="0.01" value="0.01" title="attack">
+          <input id="dec" type="number" step="0.01" value="0.1" title="decay">
+          <input id="sus" type="number" step="0.01" value="0.9" title="sustain">
+          <input id="rel" type="number" step="0.01" value="0.6" title="release">
+        </div>
+      </div>
+
+      <div style="grid-column:1 / -1; display:flex; gap:8px; align-items:center">
+        <button id="startBtn" class="primary">Start / Play</button>
+        <button id="stopBtn">Stop</button>
+        <select id="preset">
+          <option value="440">A4 - 440 Hz</option>
+          <option value="432">A4 - 432 Hz</option>
+          <option value="523.25">C5 - 523.25 Hz</option>
+          <option value="261.63">C4 - 261.63 Hz</option>
+        </select>
+        <button id="randomize">隨機微調（模擬略微不同弦振動）</button>
+      </div>
+    </div>
+
+    <canvas id="viz" width="800" height="160"></canvas>
+    <footer>說明：建議使用 Chrome / Edge / Firefox。若沒有聲音請確認分頁沒有被靜音，並允許音訊播放（點擊 Start 後會觸發聲音授權）。</footer>
+  </div>
+
+  <script>
+    // 基本 Web Audio 設置
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    let ctx = null;
+    let osc = null;
+    let gainNode = null;
+    let analyser = null;
+    let playing = false;
+
+    const freqRange = document.getElementById('freqRange');
+    const freqNum = document.getElementById('freqNum');
+    const waveform = document.getElementById('waveform');
+    const gainCtl = document.getElementById('gain');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const mode = document.getElementById('mode');
+    const duration = document.getElementById('duration');
+    const att = document.getElementById('att');
+    const dec = document.getElementById('dec');
+    const sus = document.getElementById('sus');
+    const rel = document.getElementById('rel');
+    const preset = document.getElementById('preset');
+    const randomize = document.getElementById('randomize');
+    const canvas = document.getElementById('viz');
+    const ctx2 = canvas.getContext('2d');
+
+    // 同步 slider 與 number
+    freqRange.addEventListener('input', ()=>{ freqNum.value = freqRange.value; });
+    freqNum.addEventListener('input', ()=>{ let v = Number(freqNum.value); if(isNaN(v)) v = 440; if(v<20) v=20; if(v>5000) v=5000; freqNum.value=v; freqRange.value=v; });
+
+    preset.addEventListener('change', ()=>{ freqNum.value = preset.value; freqRange.value = preset.value; });
+
+    randomize.addEventListener('click', ()=>{
+      // 微小 detune
+      const detune = (Math.random()-0.5) * 1.5; // +/-0.75 Hz
+      const v = Number(freqNum.value) + detune;
+      freqNum.value = Math.max(20, Math.min(5000, v.toFixed(2)));
+      freqRange.value = freqNum.value;
+    });
+
+    function ensureCtx(){ if(!ctx) ctx = new AudioContext(); }
+
+    function createNodes(){
+      ensureCtx();
+      osc = ctx.createOscillator();
+      gainNode = ctx.createGain();
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      osc.type = waveform.value;
+      osc.frequency.value = Number(freqNum.value);
+      gainNode.gain.value = 0; // 由 ADSR 控制
+      osc.connect(gainNode);
+      gainNode.connect(analyser);
+      analyser.connect(ctx.destination);
+    }
+
+    function applyADSR(g, when, maxGain){
+      const a = Number(att.value);
+      const d = Number(dec.value);
+      const s = Number(sus.value);
+      const r = Number(rel.value);
+      // 簡單 AD envelope
+      g.cancelScheduledValues(when);
+      g.setValueAtTime(0, when);
+      g.linearRampToValueAtTime(maxGain, when + a);
+      g.linearRampToValueAtTime(maxGain * s, when + a + d);
+      // release will be applied on stop/play-end by scheduling ramp to 0 later
+      return {releaseTime:r};
+    }
+
+    function startTone(sustainIndefinite=false){
+      if(playing) return;
+      createNodes();
+      const now = ctx.currentTime;
+      const maxGain = Number(gainCtl.value);
+      applyADSR(gainNode.gain, now, maxGain);
+      osc.start(now);
+      playing = true;
+      drawLoop();
+      if(!sustainIndefinite){
+        const dur = Number(duration.value);
+        const r = Number(rel.value);
+        const stopAt = now + dur;
+        // schedule release
+        gainNode.gain.setValueAtTime(gainNode.gain.value, stopAt);
+        gainNode.gain.linearRampToValueAtTime(0, stopAt + r);
+        osc.stop(stopAt + r + 0.05);
+        // cleanup after stop
+        setTimeout(()=>{ cleanup(); }, (dur + r + 0.1) * 1000);
+      }
+    }
+
+    function stopTone(){
+      if(!playing || !ctx) return;
+      const now = ctx.currentTime;
+      const r = Number(rel.value);
+      gainNode.gain.cancelScheduledValues(now);
+      gainNode.gain.setValueAtTime(gainNode.gain.value, now);
+      gainNode.gain.linearRampToValueAtTime(0, now + r);
+      try{ osc.stop(now + r + 0.02); }catch(e){}
+      setTimeout(()=>{ cleanup(); }, (r + 0.05)*1000);
+    }
+
+    function cleanup(){
+      try{ if(osc) osc.disconnect(); }catch(e){}
+      try{ if(gainNode) gainNode.disconnect(); }catch(e){}
+      try{ if(analyser) analyser.disconnect(); }catch(e){}
+      osc = null; gainNode = null; analyser = null; playing = false;
+    }
+
+    startBtn.addEventListener('click', async ()=>{
+      ensureCtx();
+      // resume audio context if suspended (browser requires user gesture)
+      if(ctx.state === 'suspended') await ctx.resume();
+      if(mode.value === 'sustain'){
+        if(playing) return; // start only if not playing
+        createNodes();
+        osc.type = waveform.value;
+        osc.frequency.setValueAtTime(Number(freqNum.value), ctx.currentTime);
+        const now = ctx.currentTime;
+        applyADSR(gainNode.gain, now, Number(gainCtl.value));
+        osc.start(now);
+        playing = true;
+        drawLoop();
+      } else {
+        // staccato short play
+        createNodes();
+        osc.type = waveform.value;
+        osc.frequency.setValueAtTime(Number(freqNum.value), ctx.currentTime);
+        startTone(false);
+      }
+    });
+
+    stopBtn.addEventListener('click', ()=>{ stopTone(); });
+
+    // 畫出波形（time domain）
+    let rafId = null;
+    function drawLoop(){
+      if(!analyser) return;
+      const bufferLength = analyser.fftSize;
+      const data = new Uint8Array(bufferLength);
+      function loop(){
+        analyser.getByteTimeDomainData(data);
+        ctx2.clearRect(0,0,canvas.width,canvas.height);
+        ctx2.fillStyle = '#00121f';
+        ctx2.fillRect(0,0,canvas.width,canvas.height);
+        ctx2.lineWidth = 2;
+        ctx2.beginPath();
+        const sliceWidth = canvas.width / bufferLength;
+        let x = 0;
+        for(let i=0;i<bufferLength;i++){
+          const v = data[i] / 128.0; // 0..2
+          const y = v * canvas.height/2;
+          if(i===0) ctx2.moveTo(x,y); else ctx2.lineTo(x,y);
+          x += sliceWidth;
+        }
+        ctx2.strokeStyle = '#88c0ff';
+        ctx2.stroke();
+        rafId = requestAnimationFrame(loop);
+      }
+      if(!rafId) loop();
+    }
+
+    // 當使用者改變波形或頻率時，若正在播放，馬上更新
+    waveform.addEventListener('change', ()=>{ if(osc) osc.type = waveform.value; });
+    freqNum.addEventListener('change', ()=>{ if(osc) osc.frequency.setValueAtTime(Number(freqNum.value), ctx.currentTime); });
+    freqRange.addEventListener('change', ()=>{ if(osc) osc.frequency.setValueAtTime(Number(freqRange.value), ctx.currentTime); });
+    gainCtl.addEventListener('input', ()=>{ if(gainNode) gainNode.gain.setValueAtTime(Number(gainCtl.value), ctx.currentTime); });
+
+    // 關閉時清理動畫
+    window.addEventListener('pagehide', ()=>{ if(rafId) cancelAnimationFrame(rafId); if(playing) cleanup(); });
+  </script>
+</body>
+</html>
